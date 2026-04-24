@@ -1,0 +1,117 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      // Bootstrapped admin check
+      return isSignedIn() && (
+        request.auth.token.email == 'princejuniorkre78@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- Validation Blueprints ---
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['email', 'role', 'createdAt']) &&
+             data.keys().size() == 3 &&
+             data.email is string && data.email.size() < 256 &&
+             data.role in ['admin', 'technician'] &&
+             data.createdAt == request.time;
+    }
+
+    function isValidClient(data) {
+      return data.keys().hasAll(['firstName', 'lastName', 'phone', 'createdAt', 'updatedAt']) &&
+             data.firstName is string && data.firstName.size() > 0 && data.firstName.size() < 100 &&
+             data.lastName is string && data.lastName.size() > 0 && data.lastName.size() < 100 &&
+             data.phone is string && data.phone.size() > 5 && data.phone.size() < 20 &&
+             data.createdAt == (resource == null ? request.time : existing().createdAt) &&
+             data.updatedAt == request.time;
+    }
+
+    function isValidRepair(data) {
+      return data.keys().hasAll(['clientId', 'deviceModel', 'problemDescription', 'status', 'createdAt', 'updatedAt']) &&
+             isValidId(data.clientId) &&
+             data.deviceModel is string && data.deviceModel.size() > 0 && data.deviceModel.size() < 200 &&
+             data.problemDescription is string && data.problemDescription.size() > 0 && data.problemDescription.size() < 2000 &&
+             data.status in ['pending', 'diagnosing', 'in_progress', 'awaiting_parts', 'fixed', 'delivered', 'cancelled'] &&
+             data.createdAt == (resource == null ? request.time : existing().createdAt) &&
+             data.updatedAt == request.time;
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll(['repairId', 'clientId', 'amount', 'status', 'invoiceNumber', 'createdAt']) &&
+             isValidId(data.repairId) &&
+             isValidId(data.clientId) &&
+             data.amount is number && data.amount >= 0 &&
+             data.status in ['draft', 'sent', 'paid', 'cancelled'] &&
+             data.invoiceNumber is string && data.invoiceNumber.size() > 0 && data.invoiceNumber.size() < 50 &&
+             data.createdAt == (resource == null ? request.time : existing().createdAt);
+    }
+
+    // --- Collections ---
+
+    match /users/{userId} {
+      allow get: if isSignedIn();
+      allow list: if isAdmin();
+      allow create: if isOwner(userId) && isValidUser(incoming());
+      allow update: if (isOwner(userId) || isAdmin()) && isValidUser(incoming()) && 
+                    incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role']);
+    }
+
+    match /clients/{clientId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && isValidClient(incoming());
+      allow update: if isSignedIn() && isValidClient(incoming());
+      allow delete: if isAdmin();
+    }
+
+    match /repairs/{repairId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && isValidRepair(incoming()) && exists(/databases/$(database)/documents/clients/$(incoming().clientId));
+      allow update: if isSignedIn() && isValidRepair(incoming());
+      allow delete: if isAdmin();
+    }
+
+    match /invoices/{invoiceId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && isValidInvoice(incoming()) && exists(/databases/$(database)/documents/repairs/$(incoming().repairId));
+      allow update: if isSignedIn() && isValidInvoice(incoming());
+      allow delete: if isAdmin();
+    }
+
+    // Admin lookup collection
+    match /admins/{adminId} {
+      allow read: if isSignedIn();
+    }
+  }
+}
